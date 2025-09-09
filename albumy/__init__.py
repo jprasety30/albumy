@@ -12,6 +12,9 @@ from flask import Flask, render_template
 from flask_login import current_user
 from flask_wtf.csrf import CSRFError
 
+from dotenv import load_dotenv 
+load_dotenv()
+
 from albumy.blueprints.admin import admin_bp
 from albumy.blueprints.ajax import ajax_bp
 from albumy.blueprints.auth import auth_bp
@@ -159,3 +162,43 @@ def register_commands(app):
         click.echo('Generating %d comments...' % comment)
         fake_comment(comment)
         click.echo('Done.')
+    
+    @app.cli.command()
+    def add_alt_text_column():
+        """Add alt_text column to photo if it doesn't exist (SQLite-safe)."""
+        with app.app_context():
+            engine = db.get_engine()
+            cols = [r[1] for r in engine.execute(text("PRAGMA table_info(photo)")).fetchall()]
+            if 'alt_text' not in cols:
+                engine.execute(text("ALTER TABLE photo ADD COLUMN alt_text TEXT"))
+                click.echo("Added alt_text column.")
+            else:
+                click.echo("alt_text already exists.")
+
+    @app.cli.command("backfill-alt")
+    @click.option("--limit", default=100, help="Max photos to process")
+    def backfill_alt(limit):
+        """Generate alt text for photos missing it (requires GEMINI_API_KEY)."""
+        from albumy.services.gemini_llm import generate_alt_text
+
+        upload_dir = app.config.get('ALBUMY_UPLOAD_PATH')
+        if not upload_dir:
+            click.echo("ALBUMY_UPLOAD_PATH is not configured. Aborting.")
+            return
+
+        q = Photo.query.filter(Photo.alt_text.is_(None)).limit(limit)
+        updated = 0
+        for p in q:
+            path = os.path.join(upload_dir, p.filename)
+            if not os.path.exists(path):
+                click.echo(f"Skip missing file: {path}")
+                continue
+            try:
+                p.alt_text = generate_alt_text(path)[:500]
+                db.session.commit()
+                updated += 1
+                click.echo(f"OK photo #{p.id}")
+            except Exception as e:
+                db.session.rollback()
+                click.echo(f"Failed photo #{p.id}: {e}")
+        click.echo(f"Backfilled {updated} photos.")

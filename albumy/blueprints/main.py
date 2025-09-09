@@ -18,8 +18,13 @@ from albumy.forms.main import DescriptionForm, TagForm, CommentForm
 from albumy.models import User, Photo, Tag, Follow, Collect, Comment, Notification
 from albumy.notifications import push_comment_notification, push_collect_notification
 from albumy.utils import rename_image, resize_image, redirect_back, flash_errors
+from albumy.services.gemini_llm import generate_alt_text, generate_caption_and_hashtags
+from albumy.extensions import csrf
 
 main_bp = Blueprint('main', __name__)
+
+def _photo_abspath(photo):
+    return os.path.join(current_app.config['ALBUMY_UPLOAD_PATH'], photo.filename)
 
 
 @main_bp.route('/')
@@ -123,7 +128,15 @@ def upload():
         f = request.files.get('file')
         filename = rename_image(f.filename)
         f.save(os.path.join(current_app.config['ALBUMY_UPLOAD_PATH'], filename))
+        try: f.stream.seek(0)
+        except Exception:
+            try: f.seek(0)
+            except Exception: pass
         filename_s = resize_image(f, filename, current_app.config['ALBUMY_PHOTO_SIZE']['small'])
+        try: f.stream.seek(0)
+        except Exception:
+            try: f.seek(0)
+            except Exception: pass  
         filename_m = resize_image(f, filename, current_app.config['ALBUMY_PHOTO_SIZE']['medium'])
         photo = Photo(
             filename=filename,
@@ -133,6 +146,13 @@ def upload():
         )
         db.session.add(photo)
         db.session.commit()
+        try:
+            if not photo.alt_text:
+                photo.alt_text = generate_alt_text(_photo_abspath(photo))[:500]
+                db.session.commit()
+                flash("Alternative text added automatically.", "success")
+        except Exception as e:
+            current_app.logger.exception("Auto ALT failed: %s", e)
     return render_template('main/upload.html')
 
 
@@ -399,3 +419,34 @@ def delete_tag(photo_id, tag_id):
 
     flash('Tag deleted.', 'info')
     return redirect(url_for('.show_photo', photo_id=photo_id))
+
+@main_bp.route('/photo/<int:photo_id>/generate_alt', methods=['POST'])
+@login_required
+def generate_alt(photo_id):
+    photo = Photo.query.get_or_404(photo_id)
+    if current_user != photo.author and not current_user.can('MODERATE'):
+        abort(403)
+    try:
+        photo.alt_text = generate_alt_text(_photo_abspath(photo))[:500]
+        db.session.commit()
+        flash("Alternative text generated.", "success")
+    except Exception as e:
+        current_app.logger.exception("Generate ALT failed: %s", e)
+        flash("Failed to generate alternative text.", "danger")
+    return redirect(url_for('.show_photo', photo_id=photo.id))
+
+@csrf.exempt  
+@main_bp.route('/photo/<int:photo_id>/suggest_caption', methods=['POST'])
+@login_required
+def suggest_caption(photo_id):
+    photo = Photo.query.get_or_404(photo_id)
+    if current_user != photo.author and not current_user.can('MODERATE'):
+        abort(403)
+    try:
+        data = generate_caption_and_hashtags(_photo_abspath(photo))
+        from flask import jsonify
+        return jsonify({"ok": True, **data})
+    except Exception as e:
+        current_app.logger.exception("Suggest caption failed: %s", e)
+        from flask import jsonify
+        return jsonify({"ok": False, "error": "Generation failed."}), 500

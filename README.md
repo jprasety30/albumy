@@ -42,3 +42,7 @@ Test account:
 
 This project is licensed under the MIT License (see the
 [LICENSE](LICENSE) file for details).
+
+## API Key
+edit .env and set:
+GEMINI_API_KEY=your_real_key

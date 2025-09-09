@@ -9,7 +9,7 @@
         <div class="col-md-8">
             <div class="photo">
                 <a href="{{ url_for('.get_image', filename=photo.filename) }}" target="_blank">
-                    <img class="img-fluid" src="{{ url_for('.get_image', filename=photo.filename_m) }}">
+                    <img class="img-fluid" src="{{ url_for('.get_image', filename=photo.filename_m) }}" alt="{{ photo.alt_text }}">
                 </a>
             </div>
             <a class="btn btn-primary btn-sm text-white" data-toggle="modal" data-target="#share-modal">Share</a>
@@ -74,4 +74,56 @@
             </div>
         </div>
     {% endif %}
+    {% if current_user.is_authenticated and (current_user == photo.author or current_user.can('MODERATE')) %}
+  <form class="inline" method="post"
+        action="{{ url_for('main.generate_alt', photo_id=photo.id) }}"
+        style="display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-secondary btn-sm">Generate Alt</button>
+  </form>
+
+  <button id="ai-suggest" class="btn btn-info btn-sm">Suggest Caption & Hashtags</button>
+  <div id="ai-suggest-box" class="mt-2" style="display:none">
+    <div><strong>Suggested caption:</strong> <span id="ai-caption"></span></div>
+    <div class="mt-1"><strong>Hashtags:</strong> <span id="ai-tags"></span></div>
+    <button id="insert-caption" class="btn btn-outline-primary btn-sm mt-1">Insert</button>
+  </div>
+
+  <script>
+    const btn = document.getElementById('ai-suggest');
+    const box = document.getElementById('ai-suggest-box');
+    const cap = document.getElementById('ai-caption');
+    const tags = document.getElementById('ai-tags');
+
+    btn?.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const resp = await fetch("{{ url_for('main.suggest_caption', photo_id=photo.id) }}", { method: 'POST' });
+        const data = await resp.json();
+        if (data.ok) {
+          cap.textContent = data.caption || '';
+          tags.textContent = (data.hashtags || []).join(' ');
+          box.style.display = 'block';
+        } else {
+          alert(data.error || "Failed to generate suggestions.");
+        }
+      } catch (e) {
+        alert("Failed to reach the server for suggestions.");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById('insert-caption')?.addEventListener('click', () => {
+      const field = document.querySelector('textarea[name="description"], textarea[name="caption"]');
+      if (field) {
+        field.value = (cap.textContent + "\n\n" + tags.textContent).trim();
+        field.focus();
+      } else {
+        alert("No caption field found on this page. Use Edit to paste the suggestion.");
+      }
+    });
+  </script>
+{% endif %}
+
 {% endblock %}
